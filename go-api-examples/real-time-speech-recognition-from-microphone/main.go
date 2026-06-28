@@ -51,11 +51,14 @@ func initRecognizer() *sherpa.OnlineRecognizer {
 	flag.Float32Var(&config.Rule3MinUtteranceLength, "rule3-min-utterance-length", 20, "Threshold for rule3")
 
 	// --- Solution 1: native hotwords (Contextual Biasing) ---
-	// Hotwords bias the decoder toward listed terms. Score typically
-	// sits in [1.2, 2.0]; too high forces the model onto the hotword
-	// even when the speaker said something else.
+	// Hotwords bias the decoder toward listed terms. The bias score
+	// must beat the most common homophone substitution in the
+	// training corpus; for Mandarin "iPhone" that means at least
+	// ~2.0 (see --hotwords-score flag below). Too high a score
+	// forces the model onto the hotword even when the speaker did
+	// not say it, so 2.0..2.5 is the practical sweet spot.
 	flag.StringVar(&config.HotwordsFile, "hotwords-file", "", "Path to a hotwords file (one term per line) for Contextual Biasing")
-	flag.Float32Var(&config.HotwordsScore, "hotwords-score", 1.5, "Bias score for hotwords, typically 1.2..2.0")
+	flag.Float32Var(&config.HotwordsScore, "hotwords-score", 2.0, "Bias score for hotwords, typically 1.2..2.5")
 	// extra-hotwords-file is merged into the same hotwords file at
 	// startup, so users can keep personal/domain term lists in a
 	// separate file (e.g. my-terms.txt) without editing hotwords.txt.
@@ -76,6 +79,24 @@ func initRecognizer() *sherpa.OnlineRecognizer {
 				log.Fatalf("merge extra hotwords: %v", err)
 			}
 		}
+
+		// sherpa-onnx C library aborts the whole process with
+		// `terminate called after throwing an instance of
+		// 'std::invalid_argument'` when a hotword cannot be encoded
+		// against the model's tokens.txt. This happens for any
+		// English proper noun in a Chinese char-level model (WSL2,
+		// PortAudio, Ubuntu, iPhone, ...). Pre-filter here so the
+		// recognizer always sees a valid hotwords file.
+		if config.ModelConfig.Tokens != "" {
+			dropped, err := pruneHotwordsToTokens(config.HotwordsFile, config.ModelConfig.Tokens)
+			if err != nil {
+				log.Printf("WARN: prune hotwords to tokens: %v (continuing with original hotwords file)", err)
+			} else if dropped > 0 {
+				log.Printf("pruned %d hotword lines that are not in tokens.txt %s",
+					dropped, config.ModelConfig.Tokens)
+			}
+		}
+
 		log.Printf("Using hotwords file=%s score=%g", config.HotwordsFile, config.HotwordsScore)
 
 		// sherpa-onnx C library REQUIRES modified_beam_search whenever a

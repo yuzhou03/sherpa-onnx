@@ -44,7 +44,11 @@ USE_INT8      ?= 0
 # ---- OOV configuration -----------------------------------------------------
 
 HOTWORDS      ?= ./hotwords.txt
-HOTWORDS_SCORE ?= 1.5
+# 2.0 (up from 1.5) is needed to beat frequent homophone substitutions
+# such as 哀凤 / 爱风 / 哀风 for "iPhone". Pushing higher than ~2.5
+# tends to over-fire the hotword when the speaker did not actually
+# say it, so 2.0 is the sweet spot for this corpus.
+HOTWORDS_SCORE ?= 2.0
 CORRECTION    ?= ./correction-dict.txt
 
 # EXTRA_HOTWORDS is a user-specific term file (e.g. ./my-terms.txt)
@@ -132,7 +136,7 @@ help:
 	@echo "  USE_INT8        Use int8 quantized model files if 1, else full precision (default: 0)"
 	@echo "  HOTWORDS        Path to the hotwords file (default: ./hotwords.txt)"
 	@echo "  EXTRA_HOTWORDS  Optional user term file merged into HOTWORDS (default: ./my-terms.txt; set to '' to disable)"
-	@echo "  HOTWORDS_SCORE  Hotwords bias score, typically 1.2..2.0 (default: 1.5)"
+	@echo "  HOTWORDS_SCORE  Hotwords bias score, typically 1.2..2.5 (default: 2.0)"
 	@echo "  CORRECTION      Path to the OOV correction dictionary (default: ./correction-dict.txt)"
 	@echo ""
 	@echo "Examples:"

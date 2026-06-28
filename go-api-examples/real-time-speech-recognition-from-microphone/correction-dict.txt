@@ -19,7 +19,7 @@ ws l 2=>WSL2
 乌班图=>Ubuntu
 乌本图=>Ubuntu
 音影穿透=>音频穿透
-音影穿透=>音频穿透
+影音频穿透=>音频穿透
 sher pa=>sherpa
 sherpa onx=>sherpa-onnx
 sherpa onnx=>sherpa-onnx
@@ -28,3 +28,43 @@ GO语言=>Go
 golang语言=>Go
 吉朗=>golang
 吉朗语言=>Go
+
+# --- Product / brand proper nouns ---
+# "iPhone" is read aloud in many ways by Mandarin speakers. The
+# Chinese ASR tends to fall back to whichever two-character
+# homophone is most frequent in the training corpus (哀凤 / 爱风 /
+# 哀风 / 爱疯 / 爱凤 / 艾凤). We register every variant that has
+# shown up in the field so post-processing can sweep them all back
+# to the canonical ASCII form.
+哀凤=>iPhone
+哀风=>iPhone
+爱风=>iPhone
+爱疯=>iPhone
+爱凤=>iPhone
+艾凤=>iPhone
+艾疯=>iPhone
+哎疯=>iPhone
+哎凤=>iPhone
+哎风=>iPhone
+爱phone=>iPhone
+爱fen=>iPhone
+iphone=>iPhone
+i phone=>iPhone
+i_phone=>iPhone
+Iphone=>iPhone
+IPhone=>iPhone
+iphone se=>iPhone
+iPhoneSE=>iPhone
+
+# YogaMate: a yoga app. Same problem — Chinese ASR picks 瑜伽垫 /
+# 瑜伽妹 / 优嘎梅特 / yogamate. The "mat" homophone 瑜伽垫 is by far
+# the most common substitution.
+瑜伽垫=>YogaMate
+瑜伽妹=>YogaMate
+瑜伽美=>YogaMate
+优嘎梅特=>YogaMate
+yoga mate=>YogaMate
+yogamate=>YogaMate
+yoga-mate=>YogaMate
+Yoga mate=>YogaMate
+Yogamate=>YogaMate

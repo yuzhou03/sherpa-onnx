@@ -245,6 +245,139 @@ func readNonEmptyLines(r *os.File) ([]string, error) {
 	return out, nil
 }
 
+// loadTokensSet reads a sherpa-onnx tokens.txt and returns the set of
+// token strings. The file format is one token per line, optionally
+// followed by whitespace and an integer id; we keep only the token
+// string because that is what hotwords are matched against.
+//
+// The lookup is case-sensitive: sherpa-onnx treats tokens as exact
+// strings, so "iphone" and "iPhone" are distinct entries.
+func loadTokensSet(path string) (map[string]bool, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("open tokens %q: %w", path, err)
+	}
+	defer func() {
+		if cerr := f.Close(); cerr != nil {
+			log.Printf("close tokens %q: %v", path, cerr)
+		}
+	}()
+
+	set := make(map[string]bool, 8192)
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for scanner.Scan() {
+		// Token id is everything up to the first whitespace; the
+		// rest of the line (typically "<id>") is ignored here.
+		line := scanner.Text()
+		tab := strings.IndexAny(line, " \t")
+		var tok string
+		if tab >= 0 {
+			tok = line[:tab]
+		} else {
+			tok = line
+		}
+		tok = strings.TrimSpace(tok)
+		if tok == "" {
+			continue
+		}
+		set[tok] = true
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("scan tokens %q: %w", path, err)
+	}
+	return set, nil
+}
+
+// pruneHotwordsToTokens rewrites hotwordsPath so that it only contains
+// entries present in tokensSet. Non-matching lines are dropped, not
+// commented out, because the sherpa-onnx hotwords parser does not
+// support comment lines: any token starting with '#' is interpreted
+// as a triggering threshold (std::stof on the remainder), and any
+// token starting with ':' is interpreted as a boosting score.
+// Writing "# pruned: WSL2" therefore throws `std::invalid_argument:
+// stof` and aborts the process. The only safe way to hide a hotword
+// is to remove its line entirely.
+//
+// Returns the number of hotword lines that were dropped. An error is
+// returned only on I/O failure; an empty intersection with the
+// token set is not an error because the caller may want to continue
+// without any hotwords at all.
+func pruneHotwordsToTokens(hotwordsPath, tokensPath string) (int, error) {
+	tokens, err := loadTokensSet(tokensPath)
+	if err != nil {
+		return 0, err
+	}
+
+	in, err := os.Open(hotwordsPath)
+	if err != nil {
+		return 0, fmt.Errorf("open hotwords %q: %w", hotwordsPath, err)
+	}
+	var keptLines []string
+	dropped := 0
+	kept := 0
+	scanner := bufio.NewScanner(in)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for scanner.Scan() {
+		raw := scanner.Text()
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			// Preserve blank lines as visual separators in the file.
+			keptLines = append(keptLines, raw)
+			continue
+		}
+		if tokens[trimmed] {
+			keptLines = append(keptLines, raw)
+			kept++
+		} else {
+			// Drop silently: see doc comment above for why we cannot
+			// comment-out the line. We log the dropped entry for
+			// debuggability but never write it back to disk.
+			log.Printf("pruneHotwordsToTokens: dropping %q (not in tokens.txt)", trimmed)
+			dropped++
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		_ = in.Close()
+		return 0, fmt.Errorf("scan hotwords %q: %w", hotwordsPath, err)
+	}
+	if cerr := in.Close(); cerr != nil {
+		return 0, fmt.Errorf("close hotwords %q: %w", hotwordsPath, cerr)
+	}
+
+	// Atomic write so a crash mid-rewrite never leaves the user
+	// with a half-empty hotwords file.
+	tmp := hotwordsPath + ".tmp"
+	out, err := os.Create(tmp)
+	if err != nil {
+		return 0, fmt.Errorf("create tmp %q: %w", tmp, err)
+	}
+	w := bufio.NewWriter(out)
+	for _, l := range keptLines {
+		if _, err := fmt.Fprintln(w, l); err != nil {
+			_ = out.Close()
+			_ = os.Remove(tmp)
+			return 0, fmt.Errorf("write tmp %q: %w", tmp, err)
+		}
+	}
+	if err := w.Flush(); err != nil {
+		_ = out.Close()
+		_ = os.Remove(tmp)
+		return 0, fmt.Errorf("flush tmp %q: %w", tmp, err)
+	}
+	if err := out.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return 0, fmt.Errorf("close tmp %q: %w", tmp, err)
+	}
+	if err := os.Rename(tmp, hotwordsPath); err != nil {
+		_ = os.Remove(tmp)
+		return 0, fmt.Errorf("rename tmp -> %q: %w", hotwordsPath, err)
+	}
+	log.Printf("pruneHotwordsToTokens: kept %d, dropped %d (tokens=%d)",
+		kept, dropped, len(tokens))
+	return dropped, nil
+}
+
 // Correct applies every registered correction to text in a single pass
 // per pattern. Matching is case-insensitive; the replacement always uses
 // the canonical form stored in the dictionary, which is what makes the

@@ -135,6 +135,15 @@ func TestOOVCorrector_RealDictFile(t *testing.T) {
 		{"在ws二二上跑", "在WSL2上跑"},
 		{"装一个炮", "装一个PortAudio"},
 		{"乌班图很好用", "Ubuntu很好用"},
+		// These are the substitutions observed on WSL2 with the
+		// streaming-zipformer model: 哀凤 / 爱风 / 哀风 are the three
+		// most common misrecognitions for "iPhone" in Mandarin.
+		{"我想买一个哀凤", "我想买一个iPhone"},
+		{"我想要个爱风", "我想要个iPhone"},
+		{"哀风很好用", "iPhone很好用"},
+		// YogaMate homophone chain.
+		{"打开瑜伽妹", "打开YogaMate"},
+		{"启动yoga mate", "启动YogaMate"},
 	}
 	for _, tc := range cases {
 		if got := c.Correct(tc.in); got != tc.want {
@@ -309,5 +318,76 @@ func TestMergeHotwords_SourceMissing(t *testing.T) {
 	}
 	if err := mergeHotwords(dst, filepath.Join(dir, "nope.txt")); err == nil {
 		t.Fatal("expected error for missing src, got nil")
+	}
+}
+
+// TestPruneHotwordsToTokens verifies that hotword lines not present
+// in the model's tokens.txt are dropped (not commented out) so the
+// C library never sees an un-encodable entry. This is the guard
+// against the `terminate called after throwing an instance of
+// 'std::invalid_argument'` abort we saw in production: when a
+// Chinese char-level model is paired with English hotwords like
+// "WSL2", the C encoder cannot find the token and aborts the
+// process. We tried commenting-out the bad lines, but the
+// sherpa-onnx parser treats any token starting with '#' as a
+// triggering threshold (std::stof on the remainder), so even a
+// pseudo-comment like "# pruned: WSL2" throws. Dropping is the
+// only safe option.
+func TestPruneHotwordsToTokens(t *testing.T) {
+	dir := t.TempDir()
+	tokens := filepath.Join(dir, "tokens.txt")
+	hotwords := filepath.Join(dir, "hotwords.txt")
+	if err := os.WriteFile(tokens, []byte("音 1\n频 2\n穿 3\n透 4\n"), 0o600); err != nil {
+		t.Fatalf("write tokens: %v", err)
+	}
+	// WSL2 / PortAudio are not in tokens; 音频穿透 is split into
+	// individual characters so it also won't be found as a single
+	// line (matches the char-level WenetSpeech model behaviour).
+	src := "WSL2\nPortAudio\n音频穿透\nUbuntu\n"
+	if err := os.WriteFile(hotwords, []byte(src), 0o600); err != nil {
+		t.Fatalf("write hotwords: %v", err)
+	}
+
+	dropped, err := pruneHotwordsToTokens(hotwords, tokens)
+	if err != nil {
+		t.Fatalf("prune: %v", err)
+	}
+	if dropped != 4 {
+		// 4 = WSL2, PortAudio, 音频穿透, Ubuntu
+		t.Fatalf("expected 4 dropped, got %d", dropped)
+	}
+	if _, err := os.Stat(hotwords + ".tmp"); !os.IsNotExist(err) {
+		t.Fatalf("tmp file left behind: err=%v", err)
+	}
+	got, _ := os.ReadFile(hotwords)
+	// Every non-matching line is removed; nothing is written
+	// back to disk, so the file should be empty.
+	if string(got) != "" {
+		t.Fatalf("expected empty hotwords, got %q", string(got))
+	}
+}
+
+// TestPruneHotwordsToTokens_KeepsMatching is the happy path: when
+// every hotword is in tokens.txt, the file is left untouched.
+func TestPruneHotwordsToTokens_KeepsMatching(t *testing.T) {
+	dir := t.TempDir()
+	tokens := filepath.Join(dir, "tokens.txt")
+	hotwords := filepath.Join(dir, "hotwords.txt")
+	if err := os.WriteFile(tokens, []byte("WSL2 1\nPortAudio 2\n"), 0o600); err != nil {
+		t.Fatalf("write tokens: %v", err)
+	}
+	if err := os.WriteFile(hotwords, []byte("WSL2\nPortAudio\n"), 0o600); err != nil {
+		t.Fatalf("write hotwords: %v", err)
+	}
+	dropped, err := pruneHotwordsToTokens(hotwords, tokens)
+	if err != nil {
+		t.Fatalf("prune: %v", err)
+	}
+	if dropped != 0 {
+		t.Fatalf("expected 0 dropped, got %d", dropped)
+	}
+	got, _ := os.ReadFile(hotwords)
+	if string(got) != "WSL2\nPortAudio\n" {
+		t.Fatalf("hotwords unexpectedly changed: %q", string(got))
 	}
 }
