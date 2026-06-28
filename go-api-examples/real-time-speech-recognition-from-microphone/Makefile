@@ -164,3 +164,13 @@ check-models:
 	@if [ ! -f $(CORRECTION) ]; then \
 	  echo "WARN: correction dictionary $(CORRECTION) not found; post-processing will be a no-op" >&2; \
 	fi
+
+
+# alias
+h: help
+r : run
+t: test
+cl: clean
+ck: check-models
+td: tidy
+bd: build
