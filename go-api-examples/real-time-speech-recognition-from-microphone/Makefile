@@ -47,6 +47,10 @@ HOTWORDS      ?= ./hotwords.txt
 HOTWORDS_SCORE ?= 1.5
 CORRECTION    ?= ./correction-dict.txt
 
+# EXTRA_HOTWORDS is a user-specific term file (e.g. ./my-terms.txt)
+# that is merged into HOTWORDS at startup. Leave empty to skip.
+EXTRA_HOTWORDS ?= ./my-terms.txt
+
 # ---- Derived model paths ---------------------------------------------------
 
 # Suffix toggles between int8 and full precision model files.
@@ -86,6 +90,7 @@ run: build check-models
 	  --model-type $(MODEL_TYPE) \
 	  --hotwords-file $(HOTWORDS) \
 	  --hotwords-score $(HOTWORDS_SCORE) \
+	  $(if $(EXTRA_HOTWORDS),--extra-hotwords-file $(EXTRA_HOTWORDS),) \
 	  --correction-dict $(CORRECTION)
 
 # `test` runs the Go unit tests, including the OOV accuracy tests.
@@ -126,6 +131,7 @@ help:
 	@echo "  MODEL_TYPE      Model type hint passed to the recognizer (default: zipformer2)"
 	@echo "  USE_INT8        Use int8 quantized model files if 1, else full precision (default: 0)"
 	@echo "  HOTWORDS        Path to the hotwords file (default: ./hotwords.txt)"
+	@echo "  EXTRA_HOTWORDS  Optional user term file merged into HOTWORDS (default: ./my-terms.txt; set to '' to disable)"
 	@echo "  HOTWORDS_SCORE  Hotwords bias score, typically 1.2..2.0 (default: 1.5)"
 	@echo "  CORRECTION      Path to the OOV correction dictionary (default: ./correction-dict.txt)"
 	@echo ""
