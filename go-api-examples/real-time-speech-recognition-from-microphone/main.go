@@ -10,6 +10,12 @@ import (
 	"strings"
 )
 
+// extraHotwordsFile is set by the --extra-hotwords-file flag in
+// initRecognizer. Keeping it as a package-level variable avoids
+// threading the value through the function signature, which would
+// require a wider refactor of how the recognizer is constructed.
+var extraHotwordsFile string
+
 // initRecognizer builds the OnlineRecognizer from command-line flags.
 //
 // It implements both OOV countermeasures described in gs.md:
@@ -50,22 +56,57 @@ func initRecognizer() *sherpa.OnlineRecognizer {
 	// even when the speaker said something else.
 	flag.StringVar(&config.HotwordsFile, "hotwords-file", "", "Path to a hotwords file (one term per line) for Contextual Biasing")
 	flag.Float32Var(&config.HotwordsScore, "hotwords-score", 1.5, "Bias score for hotwords, typically 1.2..2.0")
+	// extra-hotwords-file is merged into the same hotwords file at
+	// startup, so users can keep personal/domain term lists in a
+	// separate file (e.g. my-terms.txt) without editing hotwords.txt.
+	flag.StringVar(&extraHotwordsFile, "extra-hotwords-file", "", "Optional secondary hotwords file merged into --hotwords-file at startup")
 
 	flag.Parse()
 
-	if config.HotwordsFile != "" {
+	if config.HotwordsFile == "" {
+		log.Println("No hotwords file provided; relying on post-processing only")
+	} else {
 		// Fail fast: a missing hotwords file is almost always a typo,
 		// and silently degrading to no-hotwords mode hides the mistake.
 		if _, err := os.Stat(config.HotwordsFile); err != nil {
 			log.Fatalf("hotwords file not accessible: %v", err)
 		}
+		if extraHotwordsFile != "" {
+			if err := mergeHotwords(config.HotwordsFile, extraHotwordsFile); err != nil {
+				log.Fatalf("merge extra hotwords: %v", err)
+			}
+		}
 		log.Printf("Using hotwords file=%s score=%g", config.HotwordsFile, config.HotwordsScore)
-	} else {
-		log.Println("No hotwords file provided; relying on post-processing only")
+
+		// sherpa-onnx C library REQUIRES modified_beam_search whenever a
+		// hotwords file is supplied. With greedy_search the C call
+		// SherpaOnnxCreateOnlineRecognizer rejects the config and
+		// returns a NULL handle, which then SIGSEGVs inside
+		// NewOnlineStream / DeleteOnlineRecognizer. We force the
+		// upgrade here so users get a working recognizer without
+		// having to know the internal rule.
+		if config.DecodingMethod != "modified_beam_search" {
+			log.Printf("decoding-method=%q is incompatible with --hotwords-file; "+
+				"forcing modified_beam_search (max-active-paths=%d)",
+				config.DecodingMethod, config.MaxActivePaths)
+			config.DecodingMethod = "modified_beam_search"
+		}
 	}
 
 	log.Println("Initializing recognizer (may take several seconds)")
 	recognizer := sherpa.NewOnlineRecognizer(&config)
+	// The Go binding's NewOnlineRecognizer does not expose the inner
+	// `impl` field, so we can only detect failure via a nil
+	// recognizer handle. The C constructor returns NULL when the
+	// config is invalid (see c-api.cc "Errors in config!"), in which
+	// case the Go binding hands us back a nil *OnlineRecognizer.
+	// Bail out cleanly instead of letting the next call dereference
+	// the nil handle and crash the process with a SIGSEGV.
+	if recognizer == nil {
+		log.Fatalf("failed to create OnlineRecognizer: check model paths, " +
+			"decoding method (must be modified_beam_search with hotwords), " +
+			"and provider compatibility")
+	}
 	log.Println("Recognizer created!")
 	return recognizer
 }
@@ -95,10 +136,20 @@ func main() {
 	correctionDictPath := flag.String("correction-dict", "", "Path to an OOV correction dictionary (format: wrong=>correct, one per line)")
 
 	recognizer := initRecognizer()
-	defer sherpa.DeleteOnlineRecognizer(recognizer)
+	// safeDeleteRecognizer is a nil-safe wrapper around the C
+	// destructor. The C library's DeleteOnlineRecognizer dereferences
+	// its argument without checking, so calling it with a nil
+	// recognizer triggers the same SIGSEGV we already saw in the
+	// NewOnlineStream path. Guarding here keeps shutdown clean even
+	// if initRecognizer later evolves to return nil for a reason
+	// other than a fatal exit.
+	defer safeDeleteRecognizer(recognizer)
 
 	stream := sherpa.NewOnlineStream(recognizer)
-	defer sherpa.DeleteOnlineStream(stream)
+	if stream == nil {
+		log.Fatalf("failed to create OnlineStream (recognizer handle is nil)")
+	}
+	defer safeDeleteStream(stream)
 
 	// --- Solution 2: post-processing OOV corrector ---
 	// Loaded after the recognizer so a bad dict path never prevents the
@@ -167,6 +218,33 @@ func chk(err error) {
 	if err != nil {
 		panic(err)
 	}
+}
+
+// safeDeleteRecognizer and safeDeleteStream are nil-safe wrappers
+// around the C destructors in the sherpa-onnx-go binding. Those
+// functions dereference their argument unconditionally, so calling
+// them on a nil handle produces the same SIGSEGV we get from
+// NewOnlineStream. Wrapping here lets the deferred cleanup run
+// without re-crashing the process on shutdown.
+//
+// We can only check the Go-level pointer here: the inner `impl`
+// field is unexported in the sherpa-onnx-go package. That is fine
+// because initRecognizer() and NewOnlineStream() are both
+// guaranteed-non-nil by the time they return to main() — they
+// log.Fatalf instead of returning a nil recognizer, and the C
+// constructor for a stream is called only with a live recognizer.
+func safeDeleteRecognizer(r *sherpa.OnlineRecognizer) {
+	if r == nil {
+		return
+	}
+	sherpa.DeleteOnlineRecognizer(r)
+}
+
+func safeDeleteStream(s *sherpa.OnlineStream) {
+	if s == nil {
+		return
+	}
+	sherpa.DeleteOnlineStream(s)
 }
 
 func samplesInt16ToFloat(inSamples []byte) []float32 {
