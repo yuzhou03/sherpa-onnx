@@ -1,0 +1,30 @@
+# OOV correction dictionary for the real-time ASR example.
+#
+# Format:
+#   wrong=>correct
+#
+# Each entry maps a typical ASR misrecognition (left side) to the
+# canonical domain term (right side). Matching is case-insensitive on
+# the left side; the right side is always emitted verbatim.
+#
+# Lines starting with '#' are treated as comments and skipped.
+
+# --- Technical proper nouns frequently misrecognized by Chinese ASR ---
+ws二=>WSL2
+ws二二=>WSL2
+ws l二=>WSL2
+ws l 2=>WSL2
+炮特音频=>PortAudio
+炮=>PortAudio
+乌班图=>Ubuntu
+乌本图=>Ubuntu
+音影穿透=>音频穿透
+音影穿透=>音频穿透
+sher pa=>sherpa
+sherpa onx=>sherpa-onnx
+sherpa onnx=>sherpa-onnx
+on nx=>onnx
+GO语言=>Go
+golang语言=>Go
+吉朗=>golang
+吉朗语言=>Go
