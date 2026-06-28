@@ -151,6 +151,100 @@ func (c *OOVCorrector) Size() int { return len(c.corrections) }
 // Stats returns a snapshot of the correction statistics.
 func (c *OOVCorrector) Stats() CorrectionStats { return c.stats }
 
+// mergeHotwords appends every non-empty, non-comment line from src to
+// dst, deduplicating against lines already present in dst. It is used
+// to fold user-supplied term files (e.g. my-terms.txt) into the
+// canonical hotwords.txt at startup so the sherpa-onnx decoder sees
+// a single consolidated list.
+//
+// Both paths are opened read-only for input; dst is rewritten in
+// place via an atomic temp-file rename so a crash mid-merge never
+// leaves the user with a truncated hotwords file.
+func mergeHotwords(dst, src string) error {
+	inDst, err := os.Open(dst)
+	if err != nil {
+		return fmt.Errorf("open dst %q: %w", dst, err)
+	}
+	existing, err := readNonEmptyLines(inDst)
+	_ = inDst.Close()
+	if err != nil {
+		return fmt.Errorf("read dst %q: %w", dst, err)
+	}
+
+	inSrc, err := os.Open(src)
+	if err != nil {
+		return fmt.Errorf("open src %q: %w", src, err)
+	}
+	extra, err := readNonEmptyLines(inSrc)
+	_ = inSrc.Close()
+	if err != nil {
+		return fmt.Errorf("read src %q: %w", src, err)
+	}
+
+	seen := make(map[string]bool, len(existing))
+	for _, line := range existing {
+		seen[line] = true
+	}
+	added := 0
+	for _, line := range extra {
+		if seen[line] {
+			continue
+		}
+		existing = append(existing, line)
+		seen[line] = true
+		added++
+	}
+	if added == 0 {
+		log.Printf("mergeHotwords: no new terms from %s (all already present)", src)
+		return nil
+	}
+
+	// Write atomically: tmp file in the same dir, then rename. Same
+	// directory guarantees rename is atomic on POSIX filesystems.
+	tmp := dst + ".tmp"
+	out, err := os.Create(tmp)
+	if err != nil {
+		return fmt.Errorf("create tmp %q: %w", tmp, err)
+	}
+	for _, line := range existing {
+		if _, err := fmt.Fprintln(out, line); err != nil {
+			_ = out.Close()
+			_ = os.Remove(tmp)
+			return fmt.Errorf("write tmp %q: %w", tmp, err)
+		}
+	}
+	if err := out.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("close tmp %q: %w", tmp, err)
+	}
+	if err := os.Rename(tmp, dst); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("rename tmp -> %q: %w", dst, err)
+	}
+	log.Printf("mergeHotwords: appended %d new terms from %s into %s", added, src, dst)
+	return nil
+}
+
+// readNonEmptyLines returns the trimmed, non-comment, non-empty lines
+// from r, preserving order. Comments are lines whose first non-whitespace
+// character is '#'.
+func readNonEmptyLines(r *os.File) ([]string, error) {
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	var out []string
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		out = append(out, line)
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // Correct applies every registered correction to text in a single pass
 // per pattern. Matching is case-insensitive; the replacement always uses
 // the canonical form stored in the dictionary, which is what makes the

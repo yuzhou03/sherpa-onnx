@@ -239,3 +239,75 @@ func TestOOVCorrector_AccuracyImprovement(t *testing.T) {
 		t.Fatalf("accuracy improvement %.2f is below the 0.20 floor", improvement)
 	}
 }
+
+// TestMergeHotwords verifies the user-terms -> canonical-hotwords
+// merge: dedup, comment skipping, atomic write (no leftover .tmp
+// file), and stable ordering preserved from the destination file.
+func TestMergeHotwords(t *testing.T) {
+	dir := t.TempDir()
+	dst := filepath.Join(dir, "hotwords.txt")
+	src := filepath.Join(dir, "my-terms.txt")
+
+	mustWrite := func(path, body string) {
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatalf("write %s: %v", path, err)
+		}
+	}
+	mustWrite(dst, "WSL2\nPortAudio\n# existing comment\nUbuntu\n")
+	mustWrite(src, "iPhone\nWSL2\n# personal comment\nYogaMate\n")
+
+	if err := mergeHotwords(dst, src); err != nil {
+		t.Fatalf("mergeHotwords: %v", err)
+	}
+
+	// No temp file should be left behind.
+	if _, err := os.Stat(dst + ".tmp"); !os.IsNotExist(err) {
+		t.Fatalf("expected no leftover tmp file, got err=%v", err)
+	}
+
+	got, err := os.ReadFile(dst)
+	if err != nil {
+		t.Fatalf("read merged dst: %v", err)
+	}
+	want := "WSL2\nPortAudio\nUbuntu\niPhone\nYogaMate\n"
+	if string(got) != want {
+		t.Fatalf("merged content mismatch:\n got=%q\nwant=%q", string(got), want)
+	}
+}
+
+// TestMergeHotwords_AllDuplicates covers the no-op path: when every
+// src term is already in dst, mergeHotwords must succeed and leave
+// the file untouched.
+func TestMergeHotwords_AllDuplicates(t *testing.T) {
+	dir := t.TempDir()
+	dst := filepath.Join(dir, "h.txt")
+	src := filepath.Join(dir, "s.txt")
+	mustWrite := func(p, b string) {
+		if err := os.WriteFile(p, []byte(b), 0o600); err != nil {
+			t.Fatalf("write %s: %v", p, err)
+		}
+	}
+	mustWrite(dst, "WSL2\nUbuntu\n")
+	mustWrite(src, "WSL2\nUbuntu\n")
+
+	if err := mergeHotwords(dst, src); err != nil {
+		t.Fatalf("mergeHotwords: %v", err)
+	}
+	got, _ := os.ReadFile(dst)
+	if string(got) != "WSL2\nUbuntu\n" {
+		t.Fatalf("file unexpectedly changed: %q", string(got))
+	}
+}
+
+// TestMergeHotwords_SourceMissing ensures a missing src produces a
+// real error, not a silent no-op, so the user notices the typo.
+func TestMergeHotwords_SourceMissing(t *testing.T) {
+	dir := t.TempDir()
+	dst := filepath.Join(dir, "h.txt")
+	if err := os.WriteFile(dst, []byte("WSL2\n"), 0o600); err != nil {
+		t.Fatalf("write dst: %v", err)
+	}
+	if err := mergeHotwords(dst, filepath.Join(dir, "nope.txt")); err == nil {
+		t.Fatal("expected error for missing src, got nil")
+	}
+}
