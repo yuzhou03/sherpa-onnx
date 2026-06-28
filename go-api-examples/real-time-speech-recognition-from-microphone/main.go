@@ -6,9 +6,23 @@ import (
 	sherpa "github.com/k2-fsa/sherpa-onnx-go/sherpa_onnx"
 	flag "github.com/spf13/pflag"
 	"log"
+	"os"
 	"strings"
 )
 
+// initRecognizer builds the OnlineRecognizer from command-line flags.
+//
+// It implements both OOV countermeasures described in gs.md:
+//   - Solution 1 (hotwords): registers --hotwords-file / --hotwords-score
+//     with the native sherpa-onnx Contextual Biasing mechanism so the
+//     decoder is biased toward domain terms during search.
+//   - Solution 2 (post-processing): wired up in main() via the
+//     OOVCorrector loaded from --correction-dict.
+//
+// The hotwords layer reduces OOV errors at the source; the post-
+// processing layer fixes whatever still leaks through. Together they
+// keep the recognizer usable for vertical-domain terminology such as
+// "WSL2", "PortAudio" or "Ubuntu" without touching tokens.txt.
 func initRecognizer() *sherpa.OnlineRecognizer {
 	config := sherpa.OnlineRecognizerConfig{}
 	config.FeatConfig = sherpa.FeatureConfig{SampleRate: 16000, FeatureDim: 80}
@@ -30,7 +44,25 @@ func initRecognizer() *sherpa.OnlineRecognizer {
 	flag.Float32Var(&config.Rule2MinTrailingSilence, "rule2-min-trailing-silence", 1.2, "Threshold for rule2")
 	flag.Float32Var(&config.Rule3MinUtteranceLength, "rule3-min-utterance-length", 20, "Threshold for rule3")
 
+	// --- Solution 1: native hotwords (Contextual Biasing) ---
+	// Hotwords bias the decoder toward listed terms. Score typically
+	// sits in [1.2, 2.0]; too high forces the model onto the hotword
+	// even when the speaker said something else.
+	flag.StringVar(&config.HotwordsFile, "hotwords-file", "", "Path to a hotwords file (one term per line) for Contextual Biasing")
+	flag.Float32Var(&config.HotwordsScore, "hotwords-score", 1.5, "Bias score for hotwords, typically 1.2..2.0")
+
 	flag.Parse()
+
+	if config.HotwordsFile != "" {
+		// Fail fast: a missing hotwords file is almost always a typo,
+		// and silently degrading to no-hotwords mode hides the mistake.
+		if _, err := os.Stat(config.HotwordsFile); err != nil {
+			log.Fatalf("hotwords file not accessible: %v", err)
+		}
+		log.Printf("Using hotwords file=%s score=%g", config.HotwordsFile, config.HotwordsScore)
+	} else {
+		log.Println("No hotwords file provided; relying on post-processing only")
+	}
 
 	log.Println("Initializing recognizer (may take several seconds)")
 	recognizer := sherpa.NewOnlineRecognizer(&config)
@@ -57,11 +89,29 @@ func main() {
 	deviceConfig.SampleRate = 16000
 	deviceConfig.Alsa.NoMMap = 1
 
+	// Register the correction-dict flag BEFORE initRecognizer, because
+	// initRecognizer calls flag.Parse() and we want this flag parsed in
+	// the same pass.
+	correctionDictPath := flag.String("correction-dict", "", "Path to an OOV correction dictionary (format: wrong=>correct, one per line)")
+
 	recognizer := initRecognizer()
 	defer sherpa.DeleteOnlineRecognizer(recognizer)
 
 	stream := sherpa.NewOnlineStream(recognizer)
 	defer sherpa.DeleteOnlineStream(stream)
+
+	// --- Solution 2: post-processing OOV corrector ---
+	// Loaded after the recognizer so a bad dict path never prevents the
+	// model from starting. An empty path yields a no-op corrector.
+	corrector, err := NewOOVCorrector(*correctionDictPath)
+	if err != nil {
+		log.Fatalf("init OOV corrector: %v", err)
+	}
+	if corrector.Size() > 0 {
+		log.Printf("OOV corrector active with %d entries", corrector.Size())
+	} else {
+		log.Println("OOV corrector disabled (empty dictionary)")
+	}
 
 	var last_text string
 
@@ -75,7 +125,10 @@ func main() {
 		for recognizer.IsReady(stream) {
 			recognizer.Decode(stream)
 		}
-		text := recognizer.GetResult(stream).Text
+		rawText := recognizer.GetResult(stream).Text
+		// Apply post-processing correction (Solution 2). This is the
+		// safety net for OOV terms that survived the hotwords layer.
+		text := corrector.Correct(rawText)
 
 		if len(text) != 0 && last_text != text {
 			last_text = strings.ToLower(text)
@@ -103,6 +156,11 @@ func main() {
 	fmt.Println("Started. Please speak. Press ctrl + C  to exit")
 	fmt.Scanln()
 	device.Uninit()
+
+	// Print a final correction report so users can see how much the
+	// post-processing layer actually helped during this session.
+	stats := corrector.Stats()
+	log.Printf("OOV correction stats: processed=%d corrected=%d", stats.TotalProcessed, stats.TotalCorrected)
 }
 
 func chk(err error) {
